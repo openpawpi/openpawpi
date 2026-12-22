@@ -1,0 +1,21 @@
+{
+  "breed": "husky",
+  "name_zh": "活泼哈士奇",
+  "name_en": "Energetic Husky",
+  "rl_policy": "rl_husky_bound",
+  "pose": {
+    "height": -10.8,
+    "x_shift": -0.5,
+    "roll": 0.0,
+    "pitch": 0.1
+  },
+  "gait": {
+    "overlap_time": 0.3,
+    "swing_time": 0.25,
+    "clearance_time": 0.18,
+    "z_clearance": 4.2
+  },
+  "eye_pattern": "blink_cyan",
+  "sfx": "bark_happy",
+  "description": "Tall energetic high-step stride, curious head tilts & lively personality."
+}
