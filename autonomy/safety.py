@@ -19,6 +19,8 @@ class SafetyGuard:
         return {"triggered": False, "distance_m": distance_m}
 
     def check_cliff(self, ir_triggered: bool) -> dict:
+        if not isinstance(ir_triggered, bool):
+            return {"triggered": False, "reason": "invalid_sensor"}
         if ir_triggered:
             return self.emergency_stop("cliff")
         return {"triggered": False}

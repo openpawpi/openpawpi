@@ -1,6 +1,7 @@
 """
 记忆系统 - 持久化存储和检索
 """
+from contextlib import closing
 import json
 import sqlite3
 import uuid
@@ -63,25 +64,25 @@ class MemorySystem:
 
     def _init_db(self):
         """初始化数据库"""
-        conn = self._get_conn()
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS memories (
-                id TEXT PRIMARY KEY,
-                type TEXT NOT NULL,
-                content TEXT NOT NULL,
-                person TEXT,
-                importance INTEGER DEFAULT 5,
-                created_at TEXT NOT NULL,
-                last_accessed TEXT NOT NULL
-            )
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_person ON memories(person)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_content ON memories(content)
-        """)
-        conn.commit()
+        with closing(self._get_conn()) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    type TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    person TEXT,
+                    importance INTEGER DEFAULT 5,
+                    created_at TEXT NOT NULL,
+                    last_accessed TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_person ON memories(person)
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_content ON memories(content)
+            """)
+            conn.commit()
 
     def _get_conn(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db_path)
@@ -105,78 +106,76 @@ class MemorySystem:
             last_accessed=now
         )
 
-        conn = self._get_conn()
-        conn.execute(
-            """INSERT INTO memories VALUES (?,?,?,?,?,?,?)""",
-            (
-                memory.id,
-                memory.type.value,
-                memory.content,
-                memory.person,
-                memory.importance,
-                memory.created_at.isoformat(),
-                memory.last_accessed.isoformat()
+        with closing(self._get_conn()) as conn:
+            conn.execute(
+                """INSERT INTO memories VALUES (?,?,?,?,?,?,?)""",
+                (
+                    memory.id,
+                    memory.type.value,
+                    memory.content,
+                    memory.person,
+                    memory.importance,
+                    memory.created_at.isoformat(),
+                    memory.last_accessed.isoformat()
+                )
             )
-        )
-        conn.commit()
+            conn.commit()
 
         return memory
 
     def recall(self, query: str, limit: int = 5) -> List[Memory]:
         """搜索相关记忆"""
-        conn = self._get_conn()
-        cursor = conn.execute(
-            """SELECT * FROM memories
-               WHERE content LIKE ?
-               ORDER BY importance DESC, last_accessed DESC
-               LIMIT ?""",
-            (f"%{query}%", limit)
-        )
-
-        memories = []
-        for row in cursor.fetchall():
-            memories.append(self._row_to_memory(row))
-
-        # 更新访问时间
-        for m in memories:
-            conn.execute(
-                "UPDATE memories SET last_accessed = ? WHERE id = ?",
-                (datetime.now().isoformat(), m.id)
+        with closing(self._get_conn()) as conn:
+            cursor = conn.execute(
+                """SELECT * FROM memories
+                   WHERE content LIKE ?
+                   ORDER BY importance DESC, last_accessed DESC
+                   LIMIT ?""",
+                (f"%{query}%", limit)
             )
-        conn.commit()
+
+            memories = []
+            for row in cursor.fetchall():
+                memories.append(self._row_to_memory(row))
+
+            # 更新访问时间
+            for m in memories:
+                conn.execute(
+                    "UPDATE memories SET last_accessed = ? WHERE id = ?",
+                    (datetime.now().isoformat(), m.id)
+                )
+            conn.commit()
 
         return memories
 
     def get_person_memories(self, person: str, limit: int = 10) -> List[Memory]:
         """获取关于某人的所有记忆"""
-        conn = self._get_conn()
-        cursor = conn.execute(
-            """SELECT * FROM memories
-               WHERE person = ?
-               ORDER BY importance DESC, created_at DESC
-               LIMIT ?""",
-            (person, limit)
-        )
-
-        return [self._row_to_memory(row) for row in cursor.fetchall()]
+        with closing(self._get_conn()) as conn:
+            cursor = conn.execute(
+                """SELECT * FROM memories
+                   WHERE person = ?
+                   ORDER BY importance DESC, created_at DESC
+                   LIMIT ?""",
+                (person, limit)
+            )
+            return [self._row_to_memory(row) for row in cursor.fetchall()]
 
     def get_all_memories(self, limit: int = 50) -> List[Memory]:
         """获取所有记忆"""
-        conn = self._get_conn()
-        cursor = conn.execute(
-            """SELECT * FROM memories
-               ORDER BY created_at DESC
-               LIMIT ?""",
-            (limit,)
-        )
-
-        return [self._row_to_memory(row) for row in cursor.fetchall()]
+        with closing(self._get_conn()) as conn:
+            cursor = conn.execute(
+                """SELECT * FROM memories
+                   ORDER BY created_at DESC
+                   LIMIT ?""",
+                (limit,)
+            )
+            return [self._row_to_memory(row) for row in cursor.fetchall()]
 
     def forget(self, memory_id: str):
         """忘记一条记忆"""
-        conn = self._get_conn()
-        conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
-        conn.commit()
+        with closing(self._get_conn()) as conn:
+            conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            conn.commit()
 
     def _row_to_memory(self, row: tuple) -> Memory:
         return Memory(
@@ -201,19 +200,19 @@ class MemorySystem:
         with open(filepath, 'r', encoding='utf-8') as f:
             data = json.load(f)
 
-        for item in data:
-            memory = Memory.from_dict(item)
-            conn = self._get_conn()
-            conn.execute(
-                """INSERT OR REPLACE INTO memories VALUES (?,?,?,?,?,?,?)""",
-                (
-                    memory.id,
-                    memory.type.value,
-                    memory.content,
-                    memory.person,
-                    memory.importance,
-                    memory.created_at.isoformat(),
-                    memory.last_accessed.isoformat()
-                )
-            )
-        self._get_conn().commit()
+        with closing(self._get_conn()) as conn:
+            with conn:
+                for item in data:
+                    memory = Memory.from_dict(item)
+                    conn.execute(
+                        """INSERT OR REPLACE INTO memories VALUES (?,?,?,?,?,?,?)""",
+                        (
+                            memory.id,
+                            memory.type.value,
+                            memory.content,
+                            memory.person,
+                            memory.importance,
+                            memory.created_at.isoformat(),
+                            memory.last_accessed.isoformat()
+                        )
+                    )

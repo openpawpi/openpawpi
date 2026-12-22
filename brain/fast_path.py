@@ -31,6 +31,14 @@ _EN_REPLIES: Dict[str, str] = {
 }
 
 
+def _phrase_matches(low: str, phrase: str) -> bool:
+    if low == phrase:
+        return True
+    if phrase.isascii():
+        return re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", low) is not None
+    return phrase in low
+
+
 def match_mode_switch(text: str) -> Optional[str]:
     """Return a requested robot mode for an unambiguous English/Chinese phrase."""
     low = (text or "").strip().lower()
@@ -48,7 +56,7 @@ def match_mode_switch(text: str) -> Optional[str]:
         ("stock_remote", ("remote mode", "stock mode", "app mode", "遥控模式", "原厂模式")),
     )
     for mode, phrases in groups:
-        if any(low == phrase or phrase in low for phrase in phrases):
+        if any(_phrase_matches(low, phrase) for phrase in phrases):
             return mode
     return None
 
@@ -196,7 +204,7 @@ def match_fast_action(transcript: str) -> Optional[FastAction]:
         return None
     for triggers, action in _RULES:
         for trig in triggers:
-            if low == trig or (len(trig) >= 2 and trig in low and len(low) <= len(trig) + 6):
+            if low == trig or (len(trig) >= 2 and _phrase_matches(low, trig) and len(low) <= len(trig) + 6):
                 if en_mode and action.reply in _EN_REPLIES:
                     return FastAction(action.tool, action.arguments, _EN_REPLIES[action.reply])
                 return action

@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -81,12 +83,43 @@ def puppy_start_arena(port: int = 8088, public_tunnel: bool = False) -> Dict[str
                 text=True,
             )
             deadline = time.monotonic() + 8.0
-            while time.monotonic() < deadline and _TUNNEL_PROC.stdout:
-                line = _TUNNEL_PROC.stdout.readline()
-                m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
-                if m:
-                    _TUNNEL_URL = m.group(0)
-                    break
+            stream = _TUNNEL_PROC.stdout
+            if stream is not None:
+                use_selector = False
+                try:
+                    stream.fileno()
+                    use_selector = True
+                except Exception:
+                    use_selector = False
+                if use_selector:
+                    sel = selectors.DefaultSelector()
+                    try:
+                        sel.register(stream, selectors.EVENT_READ)
+                        while time.monotonic() < deadline:
+                            remaining = max(0.05, deadline - time.monotonic())
+                            events = sel.select(timeout=min(0.25, remaining))
+                            if not events:
+                                if _TUNNEL_PROC.poll() is not None:
+                                    break
+                                continue
+                            line = stream.readline()
+                            if not line:
+                                break
+                            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+                            if m:
+                                _TUNNEL_URL = m.group(0)
+                                break
+                    finally:
+                        sel.close()
+                else:
+                    while time.monotonic() < deadline:
+                        line = stream.readline()
+                        if not line:
+                            break
+                        m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+                        if m:
+                            _TUNNEL_URL = m.group(0)
+                            break
         public_url = f"{_TUNNEL_URL}/friend?room={room_code}" if _TUNNEL_URL else None
         if public_url:
             try:
@@ -162,16 +195,49 @@ def puppy_set_arena_toys(
     cfg["enemy_classes"] = enemies
     cfg["ally_classes"] = allies
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=str(cfg_path.parent), prefix=".toys.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tf:
+            tf.write(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp_name, cfg_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
     return {"ok": True, "enemy_classes": enemies, "ally_classes": allies, "hot_reloaded": False}
+
+
+def _stop_proc(proc: Optional[subprocess.Popen]) -> bool:
+    if proc is None:
+        return False
+    stopped = False
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            stopped = True
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+    finally:
+        for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+    return stopped
 
 
 def puppy_stop_arena() -> Dict[str, Any]:
     global _ARENA_PROC, _TUNNEL_PROC, _TUNNEL_URL
     stopped = []
     for label, proc in (("arena", _ARENA_PROC), ("tunnel", _TUNNEL_PROC)):
-        if proc is not None and proc.poll() is None:
-            proc.terminate()
+        if _stop_proc(proc):
             stopped.append(label)
     _ARENA_PROC = None
     _TUNNEL_PROC = None
@@ -216,19 +282,38 @@ TOOLS = [
 ]
 
 
+def _parse_port(raw: Any, default: int = 8088) -> Optional[int]:
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    if not (1 <= raw <= 65535):
+        return None
+    return raw
+
+
 def handle(name: str, arguments: Dict[str, Any] | None = None) -> Dict[str, Any]:
     arguments = arguments or {}
     if name in ("arena_start", "puppy_start_arena"):
-        return puppy_start_arena(port=int(arguments.get("port", 8088)), public_tunnel=bool(arguments.get("public_tunnel", False)))
+        port = _parse_port(arguments.get("port"), 8088)
+        if port is None:
+            return {"ok": False, "error": "Invalid port: must be an integer between 1 and 65535"}
+        public_tunnel = arguments.get("public_tunnel", False)
+        if not isinstance(public_tunnel, bool):
+            return {"ok": False, "error": "Invalid public_tunnel: must be a boolean"}
+        return puppy_start_arena(port=port, public_tunnel=public_tunnel)
     if name in ("arena_stop", "puppy_stop_arena"):
         return puppy_stop_arena()
     if name in ("arena_set_toys", "puppy_set_arena_toys"):
+        port = _parse_port(arguments.get("port"), 8088)
+        if port is None:
+            return {"ok": False, "error": "Invalid port: must be an integer between 1 and 65535"}
         return puppy_set_arena_toys(
             enemy_classes=arguments.get("enemy_classes"),
             ally_classes=arguments.get("ally_classes"),
             add_enemies=arguments.get("add_enemies"),
             add_allies=arguments.get("add_allies"),
             remove=arguments.get("remove"),
-            port=int(arguments.get("port", 8088)),
+            port=port,
         )
     return {"ok": False, "error": f"Unknown tool: {name}"}

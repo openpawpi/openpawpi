@@ -67,10 +67,24 @@ TOOLS = [
 ]
 
 
+def _parse_port(raw: Any, default: int = 8088) -> int | None:
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int) or not (1 <= raw <= 65535):
+        return None
+    return raw
+
+
 def handle(name: str, arguments: Dict[str, Any] | None = None) -> Dict[str, Any]:
     arguments = arguments or {}
     if name in ("hunt_start", "puppy_start_hunt"):
-        return puppy_start_hunt(target=str(arguments.get("target", "dinosaur")), port=int(arguments.get("port", 8088)))
+        port = _parse_port(arguments.get("port"), 8088)
+        if port is None:
+            return {"ok": False, "error": "Invalid port: must be an integer between 1 and 65535"}
+        return puppy_start_hunt(target=str(arguments.get("target", "dinosaur")), port=port)
     if name in ("hunt_stop", "puppy_stop_hunt"):
-        return puppy_stop_hunt(port=int(arguments.get("port", 8088)))
+        port = _parse_port(arguments.get("port"), 8088)
+        if port is None:
+            return {"ok": False, "error": "Invalid port: must be an integer between 1 and 65535"}
+        return puppy_stop_hunt(port=port)
     return {"ok": False, "error": f"Unknown tool: {name}"}
