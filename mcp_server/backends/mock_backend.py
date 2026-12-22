@@ -13,6 +13,9 @@ class MockRobotBackend(RobotBackend):
   if not math.isfinite(duration) or not math.isfinite(speed) or duration < 0 or speed < 0: raise ValueError('duration and speed must be finite and non-negative')
   return {'success':True,'direction':direction,'duration':duration,'speed':speed}
  def set_pose(self,roll=0.0,pitch=0.0,yaw=0.0,height=-10.0,x_shift=0.0,run_time=500):
+  for k, v in (('roll', roll), ('pitch', pitch), ('yaw', yaw), ('height', height), ('x_shift', x_shift), ('run_time', run_time)):
+   if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v): raise ValueError(f'{k} must be a finite number')
+  if run_time < 0: raise ValueError('run_time must be non-negative')
   self.pose=dict(roll=roll,pitch=pitch,yaw=yaw,height=height,x_shift=x_shift,run_time=run_time); return {'success':True,'pose':self.pose}
  def go_home(self): self.posture='stand'; return self.run_action('stand')
  def speak(self,text,emotion='neutral'): self.last_spoken_text=text; return {'success':True,'text':text,'emotion':emotion}

@@ -65,11 +65,12 @@ def puppy_get_volume() -> Dict[str, Any]:
 
 
 def puppy_set_volume(percent: int) -> Dict[str, Any]:
-    pct = _clamp(percent)
+    raw = int(percent)
+    pct = _clamp(raw)
     ok, backend = _set_volume_pct(pct)
     if not ok:
         return {"ok": False, "error": backend}
-    return {"ok": True, "volume_percent": pct, "backend": backend}
+    return {"ok": True, "volume_percent": pct, "clamped": pct != raw, "backend": backend}
 
 
 def puppy_adjust_volume(delta: int) -> Dict[str, Any]:
@@ -91,11 +92,11 @@ TOOLS = [
     },
     {
         "name": "vol_set",
-        "description": "Set PawPi's speaker volume to an exact percentage (0-100).",
+        "description": "Set PawPi's speaker volume to an exact percentage (values outside 0-100 are clamped to 0-100).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "percent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Target volume percent (0-100)."}
+                "percent": {"type": "integer", "description": "Target volume percent (clamped to 0-100)."}
             },
             "required": ["percent"],
             "additionalProperties": False,
@@ -103,11 +104,11 @@ TOOLS = [
     },
     {
         "name": "vol_adjust",
-        "description": "Raise or lower PawPi's speaker volume by a relative delta (e.g. +15 louder, -15 quieter).",
+        "description": "Raise or lower PawPi's speaker volume by a relative delta (e.g. +15 louder, -15 quieter; final volume clamped to 0-100).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "delta": {"type": "integer", "minimum": -100, "maximum": 100, "description": "Relative volume change (+ louder, - quieter)."}
+                "delta": {"type": "integer", "description": "Relative volume change (+ louder, - quieter; final volume clamped to 0-100)."}
             },
             "required": ["delta"],
             "additionalProperties": False,
@@ -116,12 +117,39 @@ TOOLS = [
 ]
 
 
+def _parse_int_arg(raw: Any) -> Optional[int]:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
+
+
 def handle(name: str, arguments: Dict[str, Any] | None = None) -> Dict[str, Any]:
-    arguments = arguments or {}
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        return {"ok": False, "error": "Invalid arguments: must be an object"}
     if name in ("vol_get", "puppy_get_volume"):
+        if arguments:
+            return {"ok": False, "error": f"Unexpected arguments: {sorted(arguments.keys())}"}
         return puppy_get_volume()
     if name in ("vol_set", "puppy_set_volume"):
-        return puppy_set_volume(percent=int(arguments.get("percent", 40)))
+        extra = set(arguments.keys()) - {"percent"}
+        if extra:
+            return {"ok": False, "error": f"Unexpected arguments: {sorted(extra)}"}
+        if "percent" not in arguments:
+            return {"ok": False, "error": "Missing required argument: percent"}
+        pct = _parse_int_arg(arguments["percent"])
+        if pct is None:
+            return {"ok": False, "error": "Invalid percent: must be an integer"}
+        return puppy_set_volume(percent=pct)
     if name in ("vol_adjust", "puppy_adjust_volume"):
-        return puppy_adjust_volume(delta=int(arguments.get("delta", 0)))
+        extra = set(arguments.keys()) - {"delta"}
+        if extra:
+            return {"ok": False, "error": f"Unexpected arguments: {sorted(extra)}"}
+        if "delta" not in arguments:
+            return {"ok": False, "error": "Missing required argument: delta"}
+        delta = _parse_int_arg(arguments["delta"])
+        if delta is None:
+            return {"ok": False, "error": "Invalid delta: must be an integer"}
+        return puppy_adjust_volume(delta=delta)
     return {"ok": False, "error": f"Unknown tool: {name}"}
