@@ -6,7 +6,7 @@
   <title>OpenPawPi Docs</title>
   <link rel="icon" type="image/png" href="assets/openpawpi_org_avatar.png" />
   <link rel="apple-touch-icon" href="assets/openpawpi_org_avatar.png" />
-  <meta property="og:title" content="OpenPawPi — Embodied AI · Robotics · AR Arena" />
+  <meta property="og:title" content="OpenPawPi — Embodied AI · Robotics · AR Arena · 3D Printing" />
   <meta property="og:description" content="Open-source Embodied AI OS, Sim-to-Real RL Motion Policies, and Universal Tabletop Robot AR Arena." />
   <meta property="og:image" content="assets/openpawpi_youtube_banner.png" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -39,7 +39,8 @@
       transition: transform 0.2s, border-color 0.2s;
     }
     a.card:hover { transform: translateY(-4px); border-color: #38bdf8; }
-    .icon { font-size: 42px; margin-bottom: 10px; }
+    .icon { font-size: 42px; line-height: 1.2; margin-bottom: 10px; display: flex; align-items: center; justify-content: center; height: 50px; }
+    .icon img { width: 48px; height: 48px; object-fit: contain; display: block; }
     .title { font-size: 19px; font-weight: 800; margin-bottom: 6px; }
     .desc { font-size: 14px; color: #94a3b8; }
     .showcase { margin-top: 38px; text-align: left; }
@@ -87,7 +88,7 @@
         <div class="desc" id="t-arch-desc"></div>
       </a>
       <a class="card" id="link-kids" href="kids_guide.html">
-        <div class="icon">🧒</div>
+        <div class="icon"><img src="assets/kids_icon.png" alt="Kids Guide" /></div>
         <div class="title" id="t-kids-title"></div>
         <div class="desc" id="t-kids-desc"></div>
       </a>
