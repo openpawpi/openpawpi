@@ -15,7 +15,9 @@ class TestWakeDaemonAndArenaSkill(unittest.TestCase):
             self.assertIn("bolt", words)
             self.assertIn("puppy", words)
             self.assertIn("poppy", words)
+            self.assertIn("popppy", words)
             self.assertTrue(matches_wake_word("Hey Bolt, wake up!", words))
+            self.assertTrue(matches_wake_word("Hey popppy!", words))
             self.assertTrue(matches_wake_word("帕皮你好", words))
             self.assertFalse(matches_wake_word("今天晚饭吃什么", words))
 

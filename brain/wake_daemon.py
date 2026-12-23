@@ -33,7 +33,7 @@ DEFAULT_WAKE_WORDS = (
     "帕皮", "爬皮", "怕皮", "哈皮", "巴皮", "帕比", "哈比", "派皮", "芭比", "巴比", "阿皮", "趴皮", "拍皮", "小狗",
     "爸比", "嘿派", "抛牌", "好牌", "火牌", "合拍", "泡派", "跑派", "炮派",
     "pawpi", "pawpy", "pawpie", "paw pie", "paw-pie", "pop pie", "pa pie", "pape", "papie",
-    "papi", "pappy", "papy", "puppy", "pupy", "poppy", "popy", "popi", "popey",
+    "papi", "pappy", "papy", "puppy", "pupy", "poppy", "popppy", "popy", "popi", "popey",
     "boby", "bobby", "babi", "baby", "pabi", "pobi", "happy", "habi", "papa", "папа",
     "hey pawpi", "hey puppy", "hi puppy", "hey happy", "hey pape", "hey paw",
     "hey popy", "hey boby", "hey bobby", "open paw", "open pawpi",

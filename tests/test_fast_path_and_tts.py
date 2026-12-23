@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from brain.fast_path import match_fast_action
 from brain.fast_tts import cache_key_path, speak_cached_wav, speak_fast_local
@@ -14,6 +16,23 @@ class TestFastPathAndTTS(unittest.TestCase):
         self.assertEqual(match_fast_action("停下").arguments["direction"], "stop")
         self.assertEqual(match_fast_action("大声点").tool, "vol_adjust")
         self.assertEqual(match_fast_action("开始AR对战").tool, "arena_start")
+
+    def test_fast_path_tail_wag_zh_en_and_stt_variants(self):
+        with mock.patch.dict(os.environ, {"OPENPAWPI_LANG": "zh"}, clear=False):
+            for phrase in ("摇尾巴", "摇摇尾巴", "帕皮，摇尾巴！", "wag tail", "why your tail", "what your tail", "Hey popppy wag your tail"):
+                act = match_fast_action(phrase)
+                self.assertIsNotNone(act, f"expected fast action for {phrase!r}")
+                self.assertEqual(act.tool, "tail_wag_show")
+                self.assertEqual(act.arguments, {"style": "normal"})
+                self.assertEqual(act.reply, "汪！摇摇尾巴给你看！")
+
+        with mock.patch.dict(os.environ, {"OPENPAWPI_LANG": "en"}, clear=False):
+            for phrase in ("wag tail", "wag your tail", "show your tail", "why your tail", "what your tail", "摇尾巴"):
+                act = match_fast_action(phrase)
+                self.assertIsNotNone(act, f"expected fast action for {phrase!r}")
+                self.assertEqual(act.tool, "tail_wag_show")
+                self.assertEqual(act.arguments, {"style": "normal"})
+                self.assertEqual(act.reply, "Woof! Wagging my tail!")
 
     def test_fast_path_ignores_questions_and_long_chat(self):
         self.assertIsNone(match_fast_action("你会坐下吗？"))
