@@ -29,7 +29,55 @@ _EN_REPLIES: Dict[str, str] = {
     "AR 对战已关闭！": "AR Arena stopped!",
     "AR 恐龙对战已启动！": "AR Arena launched!",
     "汪！摇摇尾巴给你看！": "Woof! Wagging my tail!",
+    "汪！直升机大风车摇尾巴启动！": "Woof! Helicopter tail wag mode!",
+    "汪！超开心，用力摇尾巴！": "Woof! Wagging my tail excitedly!",
+    "汪，轻轻摇摇尾巴！": "Woof, wagging my tail gently!",
 }
+
+
+_TAIL_TRIGGERS: Tuple[str, ...] = (
+    "摇尾巴", "摇摇尾巴", "摇个尾巴", "摇一摇尾巴", "甩尾巴",
+    "直升机尾巴", "大风车尾巴",
+    "wag tail", "wag your tail", "wag the tail", "show your tail",
+    "why your tail", "what your tail", "tail wag",
+    "helicopter wag", "do a helicopter wag", "helicopter tail",
+    "excited wag", "happy wag", "fast wag",
+    "gentle wag", "soft wag", "slow wag",
+    "crazy wag", "turbo wag",
+)
+
+_TAIL_STYLE_KEYWORDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    (
+        "helicopter",
+        ("直升机", "大风车", "疯狂", "超级", "全力", "helicopter", "crazy", "turbo", "max"),
+    ),
+    (
+        "excited",
+        ("用力", "使劲", "开心", "兴奋", "快点", "快一点", "excited", "excitedly", "happy", "happily", "fast", "faster", "hard"),
+    ),
+    (
+        "gentle",
+        ("轻轻", "轻点", "轻一点", "小力", "温柔", "慢点", "慢一点", "gentle", "gently", "soft", "softly", "slow", "slowly"),
+    ),
+)
+
+_TAIL_STYLE_REPLIES: Dict[str, str] = {
+    "normal": "汪！摇摇尾巴给你看！",
+    "helicopter": "汪！直升机大风车摇尾巴启动！",
+    "excited": "汪！超开心，用力摇尾巴！",
+    "gentle": "汪，轻轻摇摇尾巴！",
+}
+
+
+def _detect_tail_wag_style(low: str, raw_low: str = "") -> str:
+    """Detect requested tail-wag intensity style from Chinese/English modifiers."""
+    for style, keywords in _TAIL_STYLE_KEYWORDS:
+        if any(_phrase_matches(low, kw) for kw in keywords):
+            return style
+    # Handle leading "happy wag..." / "happy tail..." when _WAKE_PREFIX_RE stripped "happy "
+    if raw_low and re.match(r"^happy\s+(?:wag|tail)", raw_low):
+        return "excited"
+    return "normal"
 
 
 def _phrase_matches(low: str, phrase: str) -> bool:
@@ -158,11 +206,6 @@ _RULES: Tuple[Tuple[Tuple[str, ...], FastAction], ...] = (
         ("变回帕皮", "默认模式", "原版小狗", "default breed", "normal dog"),
         FastAction("breed_set_pack", {"breed": "default"}, "汪！变回原版帕皮啦！"),
     ),
-    # Tail wag shortcut (<1ms local trigger)
-    (
-        ("摇尾巴", "摇摇尾巴", "wag tail", "wag your tail", "show your tail", "why your tail", "what your tail"),
-        FastAction("tail_wag_show", {"style": "normal"}, "汪！摇摇尾巴给你看！"),
-    ),
     # AR Arena shortcuts
     (
         ("退出游戏", "关闭游戏", "结束对战", "stop arena", "stop game"),
@@ -183,11 +226,11 @@ _WAKE_PREFIX_RE = re.compile(
 def match_fast_action(transcript: str) -> Optional[FastAction]:
     """Match short, unambiguous physical commands in <1ms so we skip LLM round-trip latency."""
     raw = (transcript or "").strip()
-    if not raw or len(raw) > 28:
-        # Long conversational sentences should go to the full LLM
+    if not raw:
         return None
     cleaned = _WAKE_PREFIX_RE.sub("", raw).strip().strip(".,!?。！？，、 ")
-    if not cleaned:
+    if not cleaned or len(cleaned) > 28:
+        # Long conversational sentences should go to the full LLM
         return None
     low = cleaned.lower()
     en_mode = os.getenv("OPENPAWPI_LANG", "").strip().lower().startswith("en")
@@ -205,11 +248,12 @@ def match_fast_action(transcript: str) -> Optional[FastAction]:
         en_q = "Describe what you see in 1 short cheerful English sentence (mention any landmark like Cloud Gate / The Bean or Christmas tree if visible)."
         zh_q = "用一句简短活泼的中文描述你眼前看到了什么（如果有地标或圣诞树请点出来）。"
         return FastAction("puppy_see", {"question": en_q if en_mode else zh_q}, "")
-    # Direct tail-wag triggers (also catches common Whisper STT mishearings like "why/what your tail")
-    _TAIL_TRIGGERS = ("摇尾巴", "摇摇尾巴", "wag tail", "wag your tail", "show your tail", "why your tail", "what your tail")
+    # Direct tail-wag triggers with intensity/style detection (also catches Whisper STT mishearings like "why/what your tail")
     if any(_phrase_matches(low, tt) for tt in _TAIL_TRIGGERS):
-        reply = _EN_REPLIES["汪！摇摇尾巴给你看！"] if en_mode else "汪！摇摇尾巴给你看！"
-        return FastAction("tail_wag_show", {"style": "normal"}, reply)
+        style = _detect_tail_wag_style(low, raw.lower())
+        zh_reply = _TAIL_STYLE_REPLIES[style]
+        reply = _EN_REPLIES[zh_reply] if en_mode else zh_reply
+        return FastAction("tail_wag_show", {"style": style}, reply)
     # Skip other questions (let the LLM answer questions like "你会坐下吗？")
     if any(q in cleaned for q in ("吗", "为什么", "怎么", "?", "？", "what", "why", "how", "can you")):
         return None
