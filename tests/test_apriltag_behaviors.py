@@ -203,13 +203,31 @@ class TestRoomTagController(unittest.TestCase):
         full_route = DESK_TO_BED_ROUTE.to_dict(scale=1.0)
         self.assertEqual([s["distance_ft"] for s in full_route["steps"] if s["action"] == "forward"], [8.0, 4.0, 2.0])
 
-    def test_id_2_corner_staged_safe_bounds_and_neutral_return(self):
+    def test_id_2_corner_runs_real_pee_action(self):
+        ctrl, rb, _ = self._make_controller()
+        res = ctrl.handle_detection(int(RoomTagId.CORNER))
+        self.assertTrue(res["handled"])
+        self.assertEqual(res["tag_id"], 2)
+        self.assertEqual(res["tag_name"], "Corner")
+        self.assertEqual(res["action"], "pee")
+        self.assertFalse(res["fallback"])
+        self.assertEqual(rb.moves[0][0], "stop")
+        self.assertEqual(rb.last_action, "pee")
+
+    def test_id_2_corner_staged_pose_fallback_safety_bounds_and_neutral_return(self):
+        class _PoseOnlyBackend(_RecordingBackend):
+            def run_action(self, action_name, wait=True):
+                if action_name == "pee":
+                    raise ValueError("Unsupported action: pee")
+                return super().run_action(action_name, wait=wait)
+
         for requested_scale in (0.0, 0.5, 5.0):
             for side in ("right", "left"):
-                ctrl, rb, _ = self._make_controller(lift_scale=requested_scale, pee_side=side)
+                ctrl, rb, _ = self._make_controller(backend=_PoseOnlyBackend(), lift_scale=requested_scale, pee_side=side)
                 res = ctrl.handle_detection(int(RoomTagId.CORNER))
                 self.assertTrue(res["handled"])
                 self.assertEqual(res["action"], "corner_pee_pose")
+                self.assertTrue(res["fallback"])
                 self.assertEqual(rb.moves[0][0], "stop")
                 self.assertEqual(len(rb.poses), 5)
 
@@ -472,11 +490,14 @@ class TestAprilTagWatcher(unittest.TestCase):
         self.assertFalse(adapter.has_tool("nonexistent"))
         ctrl = RoomTagController(adapter, skill_manager=adapter, sleep_fn=lambda _: None)
         ctrl.handle_detection(0)
+        ctrl.handle_detection(2)
         ctrl.handle_detection(3)
         self.assertEqual(calls[0], ("puppy_move", {"direction": "stop", "duration": 0.0, "speed": 0.0}))
         self.assertEqual(calls[1], ("puppy_run_action", {"action_name": "lie_down", "wait": True}))
         self.assertEqual(calls[2], ("puppy_move", {"direction": "stop", "duration": 0.0, "speed": 0.0}))
-        self.assertEqual(calls[3], ("tail_wag_show", {"style": "normal"}))
+        self.assertEqual(calls[3], ("puppy_run_action", {"action_name": "pee", "wait": True}))
+        self.assertEqual(calls[4], ("puppy_move", {"direction": "stop", "duration": 0.0, "speed": 0.0}))
+        self.assertEqual(calls[5], ("tail_wag_show", {"style": "normal"}))
 
 
 if __name__ == "__main__":

@@ -283,8 +283,21 @@ class RoomTagController:
         ]
 
     def _handle_corner(self) -> dict[str, Any]:
-        """ID 2 (Corner): safe staged 3-leg pee pose, returning cleanly to neutral stance."""
+        """ID 2 (Corner): run PuppyPi's real single-leg-lift ``pee`` action (with safe pose fallback)."""
         self._stop_motion()
+        if self.backend is not None and hasattr(self.backend, "run_action"):
+            try:
+                res = self.backend.run_action("pee", wait=True)
+                return {
+                    "action": "pee",
+                    "fallback": False,
+                    "backend_result": res,
+                    "message": "Corner tag (ID 2) detected — running PuppyPi pee action (rear leg raise).",
+                }
+            except ValueError:
+                # Older backend without 'pee' action group -> fall back to staged conservative pose
+                pass
+
         stages = self._build_corner_stages()
         executed_stages: list[dict[str, Any]] = []
         for item in stages:
@@ -294,10 +307,11 @@ class RoomTagController:
             self.sleep_fn(item["hold_s"])
         return {
             "action": "corner_pee_pose",
+            "fallback": True,
             "lift_scale": self.lift_scale,
             "pee_side": self.pee_side,
             "stages": executed_stages,
-            "message": f"Corner tag (ID 2) detected — completed safe staged {self.pee_side} rear-leg lift (scale={self.lift_scale:.2f}).",
+            "message": f"Corner tag (ID 2) detected — completed safe staged {self.pee_side} rear-leg lift fallback (scale={self.lift_scale:.2f}).",
         }
 
     def _handle_door(self) -> dict[str, Any]:

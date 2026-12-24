@@ -3,7 +3,7 @@ import math, time
 from typing import Any, Callable, Dict, Optional
 from .base import RobotBackend
 class ROS2RobotBackend(RobotBackend):
- ACTIONS={"stand","sit","lie_down","shake_hands","shake_hand","bow","nod","wave","boxing","push-up01","moonwalk","kick_ball_left","kick_ball_right"}; EMOTIONS={"happy":"wave","curious":"nod","excited":"boxing","calm":"sit","sleepy":"lie_down","greeting":"bow","neutral":"stand"}; DIRECTIONS={"forward","back","turn_left","turn_right","stop"}
+ ACTIONS={"stand","sit","lie_down","pee","shake_hands","shake_hand","bow","nod","wave","boxing","push-up01","moonwalk","kick_ball_left","kick_ball_right"}; EMOTIONS={"happy":"wave","curious":"nod","excited":"boxing","calm":"sit","sleepy":"lie_down","greeting":"bow","neutral":"stand"}; DIRECTIONS={"forward","back","turn_left","turn_right","stop"}
  def __init__(self,node=None,rclpy_module=None,msg_types:Optional[Dict[str,Any]]=None,sleep_fn:Callable[[float],None]=time.sleep):
   self.sleep_fn=sleep_fn
   if rclpy_module is None: import rclpy as rclpy_module
