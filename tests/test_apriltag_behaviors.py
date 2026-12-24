@@ -12,9 +12,12 @@ from autonomy.apriltag_behaviors import (
     CORNER_MAX_X_SHIFT,
     CORNER_MIN_HEIGHT,
     ControllerState,
+    DEFAULT_SNORE_WAV,
     DESK_TO_BED_ROUTE,
     RoomTagController,
     RoomTagId,
+    TAG_VOICE_LINES,
+    synthesize_snore_wav,
 )
 from autonomy.apriltag_watcher import AprilTagWatcher, MCPBackendAdapter
 from mcp_server.backends.mock_backend import MockRobotBackend
@@ -357,6 +360,79 @@ class TestRoomTagController(unittest.TestCase):
         self.assertTrue(res["handled"])
         self.assertEqual(res["tag_id"], 1)
         self.assertEqual(res["tag_name"], "Desk")
+
+    def test_custom_voice_lines_for_tags_1_2_3(self):
+        spoken: list[str] = []
+        sm = _FakeSkillManager({"tail_wag_show"})
+        ctrl, _, _ = self._make_controller(skill_manager=sm, speak_fn=spoken.append)
+
+        r1 = ctrl.handle_detection(int(RoomTagId.DESK))
+        r2 = ctrl.handle_detection(int(RoomTagId.CORNER))
+        r3 = ctrl.handle_detection(int(RoomTagId.DOOR))
+
+        self.assertEqual(r1["spoken"], "I am so tired of studying, I want to sleep.")
+        self.assertEqual(r2["spoken"], "I want to pee in the corner!")
+        self.assertEqual(r3["spoken"], "My owner is coming home! I will wag my tail.")
+        self.assertEqual(
+            spoken,
+            [
+                TAG_VOICE_LINES[1],
+                TAG_VOICE_LINES[2],
+                TAG_VOICE_LINES[3],
+            ],
+        )
+
+    def test_id_0_bed_snore_success_and_fallback_to_asleep_line(self):
+        spoken: list[str] = []
+        snores: list[bool] = []
+        ctrl, _, now = self._make_controller(
+            speak_fn=spoken.append,
+            play_snore_fn=lambda: snores.append(True) or True,
+        )
+        res_ok = ctrl.handle_detection(int(RoomTagId.BED))
+        self.assertTrue(res_ok["snored"])
+        self.assertIsNone(res_ok["spoken"])
+        self.assertEqual(len(snores), 1)
+        self.assertEqual(spoken, [])
+
+        # When play_snore_fn returns False -> fall back to "I am asleep."
+        now[0] += 10.0
+        ctrl.play_snore_fn = lambda: False
+        res_false = ctrl.handle_detection(int(RoomTagId.BED))
+        self.assertFalse(res_false["snored"])
+        self.assertEqual(res_false["spoken"], "I am asleep.")
+
+        # When play_snore_fn raises -> fall back to "I am asleep."
+        now[0] += 10.0
+        def _boom():
+            raise OSError("speaker busy")
+        ctrl.play_snore_fn = _boom
+        res_err = ctrl.handle_detection(int(RoomTagId.BED))
+        self.assertFalse(res_err["snored"])
+        self.assertEqual(res_err["spoken"], "I am asleep.")
+
+        # When play_snore_fn is None -> fall back to "I am asleep."
+        now[0] += 10.0
+        ctrl.play_snore_fn = None
+        res_none = ctrl.handle_detection(int(RoomTagId.BED))
+        self.assertFalse(res_none["snored"])
+        self.assertEqual(res_none["spoken"], "I am asleep.")
+        self.assertEqual(spoken, ["I am asleep.", "I am asleep.", "I am asleep."])
+
+    def test_synthesize_snore_wav_format_and_leading_silence(self):
+        import struct, tempfile, wave
+        from pathlib import Path
+
+        self.assertTrue(DEFAULT_SNORE_WAV.is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            out = synthesize_snore_wav(Path(tmp) / "snore.wav")
+            with wave.open(str(out), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 1)
+                self.assertEqual(wf.getsampwidth(), 2)
+                self.assertEqual(wf.getframerate(), 16000)
+                self.assertGreater(wf.getnframes(), 16000 * 2)
+                lead = struct.unpack(f"<{16000 // 4}h", wf.readframes(16000 // 4))
+                self.assertEqual(max(abs(x) for x in lead), 0)
 
 
 class TestAprilTagWatcher(unittest.TestCase):

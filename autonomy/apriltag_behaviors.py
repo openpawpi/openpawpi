@@ -10,9 +10,14 @@ Tag mapping (tag36h11):
 from __future__ import annotations
 
 import logging
+import math
+import random
+import struct
 import time
+import wave
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Tuple, Union
 
 from vision.apriltag_detector import TagDetection
@@ -33,6 +38,98 @@ TAG_LABELS: Mapping[int, str] = {
     int(RoomTagId.CORNER): "Corner",
     int(RoomTagId.DOOR): "Door",
 }
+
+TAG_VOICE_LINES: Mapping[int, str] = {
+    int(RoomTagId.BED): "I am asleep.",
+    int(RoomTagId.DESK): "I am so tired of studying, I want to sleep.",
+    int(RoomTagId.CORNER): "I want to pee in the corner!",
+    int(RoomTagId.DOOR): "My owner is coming home! I will wag my tail.",
+}
+
+DEFAULT_SNORE_WAV = Path(__file__).resolve().parents[1] / "assets" / "audio" / "snore.wav"
+
+
+def synthesize_snore_wav(path: Path = DEFAULT_SNORE_WAV, sr: int = 16000) -> Path:
+    """Synthesize a cute 3-breath puppy snoring WAV (16-bit PCM, 250ms leading silence)."""
+    lead_silence_s = 0.25
+    trail_silence_s = 0.25
+    breaths = 3
+    inhale_s = 0.62
+    mid_pause_s = 0.14
+    exhale_s = 0.44
+    rest_s = 0.20
+    breath_period_s = inhale_s + mid_pause_s + exhale_s + rest_s
+    body_s = breaths * breath_period_s
+    total_s = lead_silence_s + body_s + trail_silence_s
+    n_total = int(sr * total_s)
+    n_lead = int(sr * lead_silence_s)
+    n_body = int(sr * body_s)
+
+    # Warm two-pole lowpass breath noise (no harsh static hiss)
+    rng = random.Random(2026)
+    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n_body)]
+    lp1: list[float] = []
+    prev = 0.0
+    for x in raw_noise:
+        prev += 0.11 * (x - prev)
+        lp1.append(prev)
+    breath_noise: list[float] = []
+    prev = 0.0
+    for x in lp1:
+        prev += 0.14 * (x - prev)
+        breath_noise.append(prev)
+
+    body: list[float] = []
+    phase1 = 0.0
+    phase2 = 0.0
+    for i in range(n_body):
+        t_global = i / sr
+        t_local = t_global % breath_period_s
+        if t_local < inhale_s:
+            # Cute nasal/soft-palate inhale snore rumble
+            p = t_local / inhale_s
+            env = (math.sin(math.pi * p) ** 1.35)
+            f0 = 88.0 + 18.0 * math.sin(math.pi * p)
+            flutter_hz = 24.0 + 4.0 * math.sin(math.pi * p)
+            flutter = 0.50 + 0.50 * math.sin(2.0 * math.pi * flutter_hz * t_global)
+            phase1 += 2.0 * math.pi * f0 / sr
+            phase2 += 2.0 * math.pi * (f0 * 2.0) / sr
+            rumble = 0.62 * math.sin(phase1) + 0.26 * math.sin(phase2) + 0.10 * math.sin(phase1 * 3.0)
+            sample = (rumble * 0.42 * flutter + breath_noise[i] * 0.32) * env
+        elif t_local < inhale_s + mid_pause_s:
+            sample = 0.0
+        elif t_local < inhale_s + mid_pause_s + exhale_s:
+            # Soft relaxed exhale sigh
+            p = (t_local - inhale_s - mid_pause_s) / exhale_s
+            env = (math.sin(math.pi * p) ** 1.25) * 0.65
+            f0 = 94.0 - 16.0 * p
+            phase1 += 2.0 * math.pi * f0 / sr
+            hum = 0.55 * math.sin(phase1) + 0.18 * math.sin(phase1 * 2.0)
+            sample = (hum * 0.16 + breath_noise[i] * 0.42) * env
+        else:
+            sample = 0.0
+        body.append(sample)
+
+    # Gentle output smoothing + normalize to ~0.72 full scale
+    smoothed: list[float] = []
+    prev = 0.0
+    for x in body:
+        prev += 0.35 * (x - prev)
+        smoothed.append(prev)
+    peak = max((abs(x) for x in smoothed), default=1.0) or 1.0
+    gain = 0.72 / peak
+    pcm_body = [max(-32767, min(32767, int(x * gain * 32767.0))) for x in smoothed]
+    n_trail = max(0, n_total - n_lead - len(pcm_body))
+    samples = ([0] * n_lead) + pcm_body + ([0] * n_trail)
+
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return out_path
 
 
 class ControllerState(str, Enum):
@@ -149,6 +246,8 @@ class RoomTagController:
         clock_fn: Callable[[], float] = time.monotonic,
         sleep_fn: Callable[[float], None] = time.sleep,
         tail_wag_fn: Optional[Callable[[str], Any]] = None,
+        speak_fn: Optional[Callable[[str], Any]] = None,
+        play_snore_fn: Optional[Callable[[], Any]] = None,
     ) -> None:
         if cooldown_sec < 0:
             raise ValueError("cooldown_sec must be non-negative")
@@ -169,6 +268,8 @@ class RoomTagController:
         self.clock_fn = clock_fn
         self.sleep_fn = sleep_fn
         self.tail_wag_fn = tail_wag_fn
+        self.speak_fn = speak_fn
+        self.play_snore_fn = play_snore_fn
 
         self._busy = False
         self._last_triggered: dict[int, float] = {}
@@ -201,30 +302,54 @@ class RoomTagController:
         if self.backend is not None and hasattr(self.backend, "move"):
             self.backend.move("stop", duration=0.0, speed=0.0)
 
+    def _safe_speak(self, text: str) -> Optional[str]:
+        if self.speak_fn is None or not text:
+            return None
+        try:
+            self.speak_fn(text)
+            return text
+        except Exception as exc:
+            logger.warning("speak_fn failed: %s", exc)
+            return None
+
+    def _play_snore_or_fallback(self) -> tuple[bool, Optional[str]]:
+        if self.play_snore_fn is not None:
+            try:
+                if bool(self.play_snore_fn()):
+                    return True, None
+            except Exception as exc:
+                logger.warning("play_snore_fn failed: %s", exc)
+        spoken = self._safe_speak(TAG_VOICE_LINES[int(RoomTagId.BED)])
+        return False, spoken
+
     def _handle_bed(self) -> dict[str, Any]:
-        """ID 0 (Bed): stop velocity and execute PuppyPi low lie-down."""
+        """ID 0 (Bed): stop velocity, lie down low, and play snore (fallback: 'I am asleep.')."""
         self._stop_motion()
         if hasattr(self.backend, "run_action"):
             res = self.backend.run_action("lie_down", wait=True)
-            return {
-                "action": "lie_down",
-                "backend_result": res,
-                "message": "Bed tag (ID 0) detected — PuppyPi lying down low.",
-            }
-        # Fallback if a minimal backend only provides set_pose
-        res = self.backend.set_pose(roll=0.0, pitch=0.0, yaw=0.0, height=-5.0, x_shift=2.0, run_time=600)
+            action = "lie_down"
+            message = "Bed tag (ID 0) detected — PuppyPi lying down low."
+        else:
+            res = self.backend.set_pose(roll=0.0, pitch=0.0, yaw=0.0, height=-5.0, x_shift=2.0, run_time=600)
+            action = "lie_down_pose"
+            message = "Bed tag (ID 0) detected — PuppyPi lowered into belly-rest pose."
+        snored, spoken = self._play_snore_or_fallback()
         return {
-            "action": "lie_down_pose",
+            "action": action,
             "backend_result": res,
-            "message": "Bed tag (ID 0) detected — PuppyPi lowered into belly-rest pose.",
+            "snored": snored,
+            "spoken": spoken,
+            "message": message,
         }
 
     def _handle_desk(self) -> dict[str, Any]:
-        """ID 1 (Desk): v1 hook/announcement with Desk->Bed route config ready for v2."""
+        """ID 1 (Desk): speak tired line and return Desk->Bed route config ready for v2."""
+        spoken = self._safe_speak(TAG_VOICE_LINES[int(RoomTagId.DESK)])
         msg = "Desk tag (ID 1) detected — v2 route to Bed (ID 0) ready"
         logger.info("%s (scale=%.2f)", msg, self.route_scale)
         return {
             "action": "desk_v2_hook",
+            "spoken": spoken,
             "message": msg,
             "route": self.desk_route.to_dict(scale=self.route_scale),
         }
@@ -283,14 +408,16 @@ class RoomTagController:
         ]
 
     def _handle_corner(self) -> dict[str, Any]:
-        """ID 2 (Corner): run PuppyPi's real single-leg-lift ``pee`` action (with safe pose fallback)."""
+        """ID 2 (Corner): speak corner line and run PuppyPi's ``pee`` action (with safe pose fallback)."""
         self._stop_motion()
+        spoken = self._safe_speak(TAG_VOICE_LINES[int(RoomTagId.CORNER)])
         if self.backend is not None and hasattr(self.backend, "run_action"):
             try:
                 res = self.backend.run_action("pee", wait=True)
                 return {
                     "action": "pee",
                     "fallback": False,
+                    "spoken": spoken,
                     "backend_result": res,
                     "message": "Corner tag (ID 2) detected — running PuppyPi pee action (rear leg raise).",
                 }
@@ -308,6 +435,7 @@ class RoomTagController:
         return {
             "action": "corner_pee_pose",
             "fallback": True,
+            "spoken": spoken,
             "lift_scale": self.lift_scale,
             "pee_side": self.pee_side,
             "stages": executed_stages,
@@ -315,14 +443,16 @@ class RoomTagController:
         }
 
     def _handle_door(self) -> dict[str, Any]:
-        """ID 3 (Door): wag tail via tail_wag_show (or graceful fallback)."""
+        """ID 3 (Door): speak owner-home line and wag tail via tail_wag_show (or graceful fallback)."""
         self._stop_motion()
+        spoken = self._safe_speak(TAG_VOICE_LINES[int(RoomTagId.DOOR)])
         if self.tail_wag_fn is not None:
             res = self.tail_wag_fn(self.wag_style)
             return {
                 "action": "tail_wag_show",
                 "wag_style": self.wag_style,
                 "fallback": False,
+                "spoken": spoken,
                 "result": res,
                 "message": f"Door tag (ID 3) detected — wagging tail ({self.wag_style}).",
             }
@@ -336,6 +466,7 @@ class RoomTagController:
                 "action": "tail_wag_show",
                 "wag_style": self.wag_style,
                 "fallback": False,
+                "spoken": spoken,
                 "result": res,
                 "message": f"Door tag (ID 3) detected — invoked tail_wag_show ({self.wag_style}).",
             }
@@ -349,6 +480,7 @@ class RoomTagController:
                 "wag_style": self.wag_style,
                 "fallback": True,
                 "fallback_mode": "pose_wiggle",
+                "spoken": spoken,
                 "message": "Door tag (ID 3) detected — tail_wag_show skill unavailable, used gentle pose wiggle fallback.",
             }
         if self.backend is not None and hasattr(self.backend, "run_action"):
@@ -358,6 +490,7 @@ class RoomTagController:
                 "wag_style": self.wag_style,
                 "fallback": True,
                 "fallback_mode": "wave_action",
+                "spoken": spoken,
                 "result": res,
                 "message": "Door tag (ID 3) detected — tail_wag_show skill unavailable, used wave fallback.",
             }
@@ -366,6 +499,7 @@ class RoomTagController:
             "wag_style": self.wag_style,
             "fallback": True,
             "fallback_mode": "noop",
+            "spoken": spoken,
             "message": "Door tag (ID 3) detected — no skill manager or backend available.",
         }
 

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from autonomy.apriltag_behaviors import (
+    DEFAULT_SNORE_WAV,
     RoomTagController,
     TAG_LABELS,
+    synthesize_snore_wav,
 )
 from vision.apriltag_detector import AprilTagDetector, TagDetection
 
@@ -251,6 +255,26 @@ class AprilTagWatcher:
             self._thread.join(timeout=timeout)
 
 
+def play_snore_wav(
+    wav_path: Path = DEFAULT_SNORE_WAV,
+    platform_name: Optional[str] = None,
+) -> bool:
+    """Play the puppy snoring WAV through PuppyPi's speaker lock & audio pipeline."""
+    path = Path(wav_path)
+    if not path.is_file() or path.stat().st_size < 1000:
+        try:
+            synthesize_snore_wav(path)
+        except Exception:
+            return False
+    try:
+        from brain.fast_tts import AUDIO_PLAY_LOCK, play_wav_file
+    except Exception:
+        return False
+    plat = platform_name or sys.platform
+    with AUDIO_PLAY_LOCK:
+        return bool(play_wav_file(path, plat))
+
+
 def start_apriltag_watcher_for_mcp(
     mcp_client: Any,
     *,
@@ -262,6 +286,8 @@ def start_apriltag_watcher_for_mcp(
     cooldown_sec: float = 8.0,
     lift_scale: float = 0.5,
     wag_style: str = "normal",
+    speak_fn: Optional[Callable[[str], Any]] = None,
+    play_snore_fn: Optional[Callable[[], Any]] = None,
     log_fn: Callable[[str], Any] = _default_log,
 ) -> Optional[AprilTagWatcher]:
     """Wire and start a live AprilTagWatcher inside wake_daemon using MCPStdioClient."""
@@ -282,6 +308,8 @@ def start_apriltag_watcher_for_mcp(
         cooldown_sec=cooldown_sec,
         lift_scale=lift_scale,
         wag_style=wag_style,
+        speak_fn=speak_fn,
+        play_snore_fn=play_snore_fn,
     )
 
     def _can_poll() -> bool:
