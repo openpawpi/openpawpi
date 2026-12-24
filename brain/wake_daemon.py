@@ -365,6 +365,18 @@ def main():
             IMUFallGuard(on_fall=_on_fall, on_recover=_on_recover).start()
             if args.tts:
                 WiFiAnnouncer(speak_fn=speak_local, poll_interval=5.0).start()
+            try:
+                from autonomy.apriltag_watcher import play_snore_wav, start_apriltag_watcher_for_mcp
+                start_apriltag_watcher_for_mcp(
+                    mcp,
+                    mode_manager=mode_manager,
+                    life=life,
+                    arbiter=arbiter,
+                    speak_fn=(speak_local if args.tts else None),
+                    play_snore_fn=(play_snore_wav if args.tts else None),
+                )
+            except Exception as exc:
+                print(f"[AprilTag] watcher init failed: {exc}", flush=True)
         while True:
             try:
                 # Never record while our own speaker (petting/fall-guard/TTS) is playing — eliminates self-echo!

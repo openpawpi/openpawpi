@@ -1,7 +1,7 @@
 from .base import RobotBackend
 import math
 class MockRobotBackend(RobotBackend):
- ACTIONS={'stand','sit','lie_down','shake_hands','shake_hand','bow','nod','wave','boxing','push-up01','moonwalk','kick_ball_left','kick_ball_right'}
+ ACTIONS={'stand','sit','lie_down','pee','shake_hands','shake_hand','bow','nod','wave','boxing','push-up01','moonwalk','kick_ball_left','kick_ball_right'}
  EMOTIONS={'happy':'wave','curious':'nod','excited':'boxing','calm':'sit','sleepy':'lie_down','greeting':'bow','neutral':'stand'}
  def __init__(self): self.posture='stand'; self.last_action=None; self.action_history=[]; self.last_spoken_text=None; self.battery=100
  def run_action(self,action_name,wait=True):

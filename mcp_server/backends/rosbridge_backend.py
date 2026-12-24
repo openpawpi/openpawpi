@@ -18,7 +18,7 @@ class RosbridgeRobotBackend(RobotBackend):
     """Controls real PuppyPi over rosbridge WebSocket (127.0.0.1:9090) without requiring host rclpy."""
 
     ACTIONS = {
-        "stand", "sit", "lie_down", "shake_hands", "shake_hand",
+        "stand", "sit", "lie_down", "pee", "shake_hands", "shake_hand",
         "bow", "nod", "wave", "boxing", "push-up01", "moonwalk",
         "kick_ball_left", "kick_ball_right",
     }
@@ -113,7 +113,7 @@ class RosbridgeRobotBackend(RobotBackend):
 
     # Approximate duration (s) of Hiwonder .d6ac animations so wait=True keeps LifeEngine/voice from interrupting mid-action
     ACTION_DURATIONS = {
-        "sit": 1.2, "lie_down": 1.2, "nod": 1.6, "bow": 2.2,
+        "sit": 1.2, "lie_down": 1.2, "pee": 3.5, "nod": 1.6, "bow": 2.2,
         "shake_hands": 3.0, "wave": 2.6, "boxing": 3.2,
         "push-up01": 3.5, "moonwalk": 3.5, "kick_ball_left": 2.2, "kick_ball_right": 2.2,
     }
