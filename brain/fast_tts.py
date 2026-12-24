@@ -1,12 +1,16 @@
 """Ultra-low-latency local TTS: 0ms WAV phrase cache + offline Piper ONNX TTS (~150ms on Pi 5)."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
+import tempfile
 import threading
+import wave
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -16,11 +20,18 @@ AUDIO_PLAY_LOCK = threading.RLock()
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[1] / "workspace" / "audio" / "tts_cache"
 DEFAULT_PIPER_DIR = Path(__file__).resolve().parents[1] / "workspace" / "models" / "piper"
 DEFAULT_KOKORO_DIR = Path(__file__).resolve().parents[1] / "workspace" / "models" / "kokoro-int8-multi-lang-v1_1"
+DEFAULT_LEADING_SILENCE_MS = 250
+DEFAULT_KOKORO_SID_EN = 0
+DEFAULT_KOKORO_SID_ZH = 50
+DEFAULT_EDGE_VOICE_ZH = "zh-CN-YunxiaNeural"
+DEFAULT_EDGE_VOICE_EN = "en-US-BrianMultilingualNeural"
 
 _KOKORO_TTS = None
 _KOKORO_LOCK = threading.Lock()
 
 PREWARM_PHRASES = (
+    "Wi-Fi connected!",
+    "Hotspot connected!",
     "汪！我在呢，请说！",
     "好的，我先趴着休息啦，有事随时叫我！",
     "站好啦！",
@@ -46,6 +57,99 @@ def _clean_text(text: str) -> str:
     cleaned = re.sub(r"[\*`_~#\[\]（）()【】<>]", " ", text or "")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+def _normalize_kokoro_text(text: str) -> str:
+    """Normalize English terms missing from Kokoro's lexicon (e.g. 'WiFi' -> 'Wi-Fi')."""
+    return re.sub(r"\bwifi\b", "Wi-Fi", text, flags=re.IGNORECASE)
+
+
+def _select_kokoro_sid(text: str, sid: Optional[int] = None) -> int:
+    """Choose a native English Kokoro speaker for pure English text and Chinese speaker otherwise."""
+    if sid is not None:
+        return int(sid)
+    is_zh = bool(re.search(r"[\u4e00-\u9fff]", text or ""))
+    if is_zh:
+        return int(os.getenv("OPENPAWPI_KOKORO_SID", str(DEFAULT_KOKORO_SID_ZH)))
+    return int(os.getenv("OPENPAWPI_KOKORO_SID_EN", str(DEFAULT_KOKORO_SID_EN)))
+
+
+def pad_wav_leading_silence(wav_path: Path, leading_silence_ms: int = DEFAULT_LEADING_SILENCE_MS) -> bool:
+    """Prepend silence to a PCM WAV file so USB/BT audio sinks never clip the opening syllable."""
+    if leading_silence_ms <= 0 or not wav_path.is_file():
+        return False
+    try:
+        with wave.open(str(wav_path), "rb") as rf:
+            params = rf.getparams()
+            frames = rf.readframes(params.nframes)
+        pad_frames = int(params.framerate * (leading_silence_ms / 1000.0))
+        if pad_frames <= 0:
+            return True
+        silence = b"\x00" * (pad_frames * params.nchannels * params.sampwidth)
+        tmp_path = wav_path.with_suffix(wav_path.suffix + ".padtmp")
+        with wave.open(str(tmp_path), "wb") as wf:
+            wf.setparams(params)
+            wf.writeframes(silence + frames)
+        tmp_path.replace(wav_path)
+        return True
+    except (OSError, wave.Error):
+        return False
+
+
+def synthesize_edge_wav(
+    text: str,
+    out_wav: Path,
+    leading_silence_ms: int = DEFAULT_LEADING_SILENCE_MS,
+    runner=subprocess.run,
+) -> bool:
+    """Synthesize a crisp neural WAV via Edge-TTS + ffmpeg with optional leading silence padding."""
+    cleaned = _clean_text(text)
+    if not cleaned:
+        return False
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return False
+    try:
+        import edge_tts  # type: ignore
+    except ImportError:
+        return False
+
+    is_zh = bool(re.search(r"[\u4e00-\u9fff]", cleaned))
+    voice = (
+        os.getenv("OPENPAWPI_TTS_VOICE_ZH", DEFAULT_EDGE_VOICE_ZH)
+        if is_zh
+        else os.getenv("OPENPAWPI_TTS_VOICE_EN", DEFAULT_EDGE_VOICE_EN)
+    )
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp3 = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+            tmp_mp3 = tf.name
+
+        async def _save():
+            await edge_tts.Communicate(cleaned, voice=voice).save(tmp_mp3)
+
+        asyncio.run(_save())
+        runner(
+            [ffmpeg_bin, "-y", "-loglevel", "quiet", "-i", tmp_mp3, "-ar", "24000", "-ac", "1", str(out_wav)],
+            check=True,
+            timeout=20,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if not (out_wav.is_file() and out_wav.stat().st_size > 1000):
+            return False
+        if leading_silence_ms > 0:
+            pad_wav_leading_silence(out_wav, leading_silence_ms=leading_silence_ms)
+        return True
+    except Exception:
+        return False
+    finally:
+        if tmp_mp3:
+            try:
+                Path(tmp_mp3).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def cache_key_path(text: str, cache_dir: Optional[Path] = None) -> Path:
@@ -186,27 +290,28 @@ def synthesize_kokoro_wav(
     kokoro_dir: Optional[Path] = None,
     sid: Optional[int] = None,
     speed: float = 1.05,
+    leading_silence_ms: int = DEFAULT_LEADING_SILENCE_MS,
 ) -> bool:
     """Synthesize natural bilingual ZH+EN WAV locally using sherpa-onnx Kokoro v1.1-zh INT8."""
-    cleaned = _clean_text(text)
+    cleaned = _normalize_kokoro_text(_clean_text(text))
     if not cleaned:
         return False
     tts = _get_kokoro_tts(kokoro_dir=kokoro_dir)
     if tts is None:
         return False
     try:
-        import struct
-        import wave
-        speaker_id = int(os.getenv("OPENPAWPI_KOKORO_SID", "50")) if sid is None else int(sid)
+        speaker_id = _select_kokoro_sid(cleaned, sid=sid)
         audio = tts.generate(cleaned, sid=speaker_id, speed=float(speed))
         if not getattr(audio, "samples", None):
             return False
         out_wav.parent.mkdir(parents=True, exist_ok=True)
-        pcm = [max(-32767, min(32767, int(s * 32767.0))) for s in audio.samples]
+        sr = int(audio.sample_rate)
+        pad_samples = [0] * max(0, int(sr * (leading_silence_ms / 1000.0)))
+        pcm = pad_samples + [max(-32767, min(32767, int(s * 32767.0))) for s in audio.samples]
         with wave.open(str(out_wav), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
-            wf.setframerate(int(audio.sample_rate))
+            wf.setframerate(sr)
             wf.writeframes(struct.pack(f"<{len(pcm)}h", *pcm))
         return out_wav.is_file() and out_wav.stat().st_size > 1000
     except Exception:
@@ -254,12 +359,20 @@ def prewarm_phrase_cache(
     phrases: Iterable[str] = PREWARM_PHRASES,
     cache_dir: Optional[Path] = None,
     piper_dir: Optional[Path] = None,
+    kokoro_dir: Optional[Path] = None,
+    prefer_edge: bool = True,
 ) -> int:
     """Pre-synthesize common short replies into local WAV cache for 0ms runtime playback."""
     count = 0
     for phrase in phrases:
         wav = cache_key_path(phrase, cache_dir)
         if wav.is_file() and wav.stat().st_size > 1000:
+            count += 1
+            continue
+        if prefer_edge and synthesize_edge_wav(phrase, wav):
+            count += 1
+            continue
+        if synthesize_kokoro_wav(phrase, wav, kokoro_dir=kokoro_dir):
             count += 1
             continue
         if synthesize_piper_wav(phrase, wav, piper_dir=piper_dir):

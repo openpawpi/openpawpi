@@ -17,12 +17,12 @@ class TestWiFiAnnouncer(unittest.TestCase):
         ann = WiFiAnnouncer(speak_fn=spoken.append, ssid_reader=lambda: next(ssids))
 
         self.assertIsNone(ann.check_once())
-        self.assertEqual(ann.check_once(), "WiFi connected!")
+        self.assertEqual(ann.check_once(), "Wi-Fi connected!")
         self.assertIsNone(ann.check_once())  # same SSID -> no repeat
         self.assertIsNone(ann.check_once())  # disconnected
         self.assertEqual(ann.check_once(), "Hotspot connected!")
         self.assertIsNone(ann.check_once())  # same hotspot -> no repeat
-        self.assertEqual(spoken, ["WiFi connected!", "Hotspot connected!"])
+        self.assertEqual(spoken, ["Wi-Fi connected!", "Hotspot connected!"])
 
 
 if __name__ == "__main__":
