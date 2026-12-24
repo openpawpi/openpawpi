@@ -19,7 +19,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          python3 -m unittest tests/test_mcp_server.py tests/test_mcp_wave3.py tests/test_brain_router.py tests/test_sync_deploy.py tests/test_vision_faces.py tests/test_audio_player.py tests/test_autonomy.py tests/test_hot_reload.py tests/test_skill_packaging.py tests/test_geoguessr_skill.py tests/test_mac_tts.py -v
+          python3 -m unittest tests/test_mcp_server.py tests/test_mcp_wave3.py tests/test_brain_router.py tests/test_sync_deploy.py tests/test_vision_faces.py tests/test_audio_player.py tests/test_autonomy.py tests/test_hot_reload.py tests/test_skill_packaging.py tests/test_geoguessr_skill.py tests/test_mac_tts.py tests/test_apriltag_behaviors.py -v
 
       - name: Check deploy shell scripts
         run: |
