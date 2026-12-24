@@ -49,77 +49,149 @@ TAG_VOICE_LINES: Mapping[int, str] = {
 DEFAULT_SNORE_WAV = Path(__file__).resolve().parents[1] / "assets" / "audio" / "snore.wav"
 
 
+def _biquad_bandpass(buf: list[float], sr: int, freq_hz: float, q: float) -> list[float]:
+    """Constant-skirt-gain biquad bandpass resonator for pharyngeal/nasal formants."""
+    w0 = 2.0 * math.pi * freq_hz / sr
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / (2.0 * q)
+    b0 = alpha
+    b2 = -alpha
+    a0 = 1.0 + alpha
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    b0 /= a0
+    b2 /= a0
+    a1 /= a0
+    a2 /= a0
+
+    out: list[float] = []
+    x1 = x2 = y1 = y2 = 0.0
+    for x0 in buf:
+        y0 = b0 * x0 + b2 * x2 - a1 * y1 - a2 * y2
+        out.append(y0)
+        x2, x1 = x1, x0
+        y2, y1 = y1, y0
+    return out
+
+
+def _onepole_highpass(buf: list[float], sr: int, cutoff_hz: float = 115.0) -> list[float]:
+    """Remove sub-115 Hz energy that small speakers roll off anyway."""
+    rc = 1.0 / (2.0 * math.pi * cutoff_hz)
+    dt = 1.0 / sr
+    alpha = rc / (rc + dt)
+    out: list[float] = []
+    prev_y = 0.0
+    prev_x = 0.0
+    for x in buf:
+        y = alpha * (prev_y + x - prev_x)
+        out.append(y)
+        prev_y = y
+        prev_x = x
+    return out
+
+
 def synthesize_snore_wav(path: Path = DEFAULT_SNORE_WAV, sr: int = 16000) -> Path:
-    """Synthesize a cute 3-breath puppy snoring WAV (16-bit PCM, 250ms leading silence)."""
+    """Synthesize a realistic, vibratory 3-breath snoring WAV (16-bit PCM, 250ms leading silence).
+
+    Tuned for small robot speakers (>120 Hz): models 24-34 Hz soft-palate flutter
+    exciting resonant nasal/pharyngeal formants (~210 Hz, ~460 Hz, ~920 Hz) on inhale,
+    followed by a short pause and a soft breathy exhale sigh with 16-19 Hz lip flutter.
+    """
     lead_silence_s = 0.25
-    trail_silence_s = 0.25
-    breaths = 3
-    inhale_s = 0.62
-    mid_pause_s = 0.14
-    exhale_s = 0.44
-    rest_s = 0.20
-    breath_period_s = inhale_s + mid_pause_s + exhale_s + rest_s
-    body_s = breaths * breath_period_s
-    total_s = lead_silence_s + body_s + trail_silence_s
-    n_total = int(sr * total_s)
+    trail_silence_s = 0.20
+
+    # 3 organic breath cycles (~6.5s total) with subtle natural variation
+    breath_specs = (
+        {"inhale_s": 1.12, "pause_s": 0.24, "exhale_s": 0.68, "rest_s": 0.18, "flutter_start": 25.0, "flutter_end": 31.0, "f0": 155.0, "gain": 0.90},
+        {"inhale_s": 1.20, "pause_s": 0.26, "exhale_s": 0.74, "rest_s": 0.20, "flutter_start": 24.0, "flutter_end": 33.5, "f0": 148.0, "gain": 1.00},
+        {"inhale_s": 1.10, "pause_s": 0.25, "exhale_s": 0.66, "rest_s": 0.14, "flutter_start": 26.0, "flutter_end": 30.5, "f0": 162.0, "gain": 0.84},
+    )
+
+    rng = random.Random(202612)
+    inhale_exc: list[float] = []
+    exhale_exc: list[float] = []
+
+    glottal_phase = 0.0
+    flutter_phase = 0.0
+    lip_phase = 0.0
+
+    for spec in breath_specs:
+        n_in = int(sr * spec["inhale_s"])
+        n_pause = int(sr * spec["pause_s"])
+        n_ex = int(sr * spec["exhale_s"])
+        n_rest = int(sr * spec["rest_s"])
+        g = spec["gain"]
+
+        # 1. Inhale snore: sharp soft-palate flutter pulses + asymmetric glottal harmonics + raspy air
+        for i in range(n_in):
+            p = i / max(1, n_in - 1)
+            # Swell in smoothly, peak around 65-75%, taper cleanly
+            env = (math.sin(math.pi * p) ** 1.15) * (0.65 + 0.35 * p) * g
+            flutter_hz = spec["flutter_start"] + (spec["flutter_end"] - spec["flutter_start"]) * (p ** 0.85)
+            f0 = spec["f0"] * (1.0 + 0.12 * p)
+
+            flutter_phase += 2.0 * math.pi * flutter_hz / sr
+            glottal_phase += 2.0 * math.pi * f0 / sr
+
+            # Sharp asymmetric soft-palate slap pulse (creates crisp tactile buzz/rattle)
+            slap = (0.5 + 0.5 * math.sin(flutter_phase)) ** 2.4
+            flutter_mod = 0.22 + 0.78 * slap
+
+            # Asymmetric sawtooth-like glottal harmonics (rich energy in 150-650 Hz!)
+            glottal = (
+                0.55 * math.sin(glottal_phase)
+                + 0.42 * math.sin(2.0 * glottal_phase + 0.3)
+                + 0.30 * math.sin(3.0 * glottal_phase + 0.6)
+                + 0.20 * math.sin(4.0 * glottal_phase + 0.9)
+                + 0.12 * math.sin(5.0 * glottal_phase + 1.1)
+            )
+            rasp = rng.uniform(-1.0, 1.0) * (0.35 + 0.65 * slap)
+            inhale_exc.append((glottal * 0.68 + rasp * 0.52) * flutter_mod * env)
+            exhale_exc.append(0.0)
+
+        # 2. Short quiet pause between inhale and exhale
+        inhale_exc.extend([0.0] * n_pause)
+        exhale_exc.extend([0.0] * n_pause)
+
+        # 3. Exhale sigh: soft breathy "hfff/pfff" with gentle 16-19 Hz lip-flutter wobble
+        for i in range(n_ex):
+            p = i / max(1, n_ex - 1)
+            env = (math.sin(math.pi * p) ** 1.2) * (1.0 - 0.35 * p) * 0.48 * g
+            lip_hz = 18.5 - 3.0 * p
+            lip_phase += 2.0 * math.pi * lip_hz / sr
+            lip_wobble = 0.68 + 0.32 * math.sin(lip_phase)
+            breath = rng.uniform(-1.0, 1.0) * lip_wobble
+            soft_hum = 0.18 * math.sin(lip_phase * 9.0)
+            inhale_exc.append(0.0)
+            exhale_exc.append((breath + soft_hum) * env)
+
+        # 4. Brief rest before next breath
+        inhale_exc.extend([0.0] * n_rest)
+        exhale_exc.extend([0.0] * n_rest)
+
+    # Shape inhale through 3 resonant nasal/pharyngeal formants (small-speaker sweet spot!)
+    f1 = _biquad_bandpass(inhale_exc, sr, 210.0, q=3.2)
+    f2 = _biquad_bandpass(inhale_exc, sr, 460.0, q=4.2)
+    f3 = _biquad_bandpass(inhale_exc, sr, 920.0, q=4.0)
+
+    # Shape exhale through airy breathy formants (~520 Hz + ~1300 Hz)
+    ex1 = _biquad_bandpass(exhale_exc, sr, 520.0, q=2.0)
+    ex2 = _biquad_bandpass(exhale_exc, sr, 1300.0, q=1.6)
+
+    mixed = [
+        (1.35 * f1[i] + 1.15 * f2[i] + 0.60 * f3[i] + 0.16 * inhale_exc[i])
+        + (0.90 * ex1[i] + 0.70 * ex2[i])
+        for i in range(len(inhale_exc))
+    ]
+    # Remove sub-115 Hz rumble so all headroom goes into audible speaker vibration
+    mixed = _onepole_highpass(mixed, sr, cutoff_hz=115.0)
+
+    peak = max((abs(x) for x in mixed), default=1.0) or 1.0
+    gain = 0.92 / peak
+    pcm_body = [max(-32767, min(32767, int(x * gain * 32767.0))) for x in mixed]
+
     n_lead = int(sr * lead_silence_s)
-    n_body = int(sr * body_s)
-
-    # Warm two-pole lowpass breath noise (no harsh static hiss)
-    rng = random.Random(2026)
-    raw_noise = [rng.uniform(-1.0, 1.0) for _ in range(n_body)]
-    lp1: list[float] = []
-    prev = 0.0
-    for x in raw_noise:
-        prev += 0.11 * (x - prev)
-        lp1.append(prev)
-    breath_noise: list[float] = []
-    prev = 0.0
-    for x in lp1:
-        prev += 0.14 * (x - prev)
-        breath_noise.append(prev)
-
-    body: list[float] = []
-    phase1 = 0.0
-    phase2 = 0.0
-    for i in range(n_body):
-        t_global = i / sr
-        t_local = t_global % breath_period_s
-        if t_local < inhale_s:
-            # Cute nasal/soft-palate inhale snore rumble
-            p = t_local / inhale_s
-            env = (math.sin(math.pi * p) ** 1.35)
-            f0 = 88.0 + 18.0 * math.sin(math.pi * p)
-            flutter_hz = 24.0 + 4.0 * math.sin(math.pi * p)
-            flutter = 0.50 + 0.50 * math.sin(2.0 * math.pi * flutter_hz * t_global)
-            phase1 += 2.0 * math.pi * f0 / sr
-            phase2 += 2.0 * math.pi * (f0 * 2.0) / sr
-            rumble = 0.62 * math.sin(phase1) + 0.26 * math.sin(phase2) + 0.10 * math.sin(phase1 * 3.0)
-            sample = (rumble * 0.42 * flutter + breath_noise[i] * 0.32) * env
-        elif t_local < inhale_s + mid_pause_s:
-            sample = 0.0
-        elif t_local < inhale_s + mid_pause_s + exhale_s:
-            # Soft relaxed exhale sigh
-            p = (t_local - inhale_s - mid_pause_s) / exhale_s
-            env = (math.sin(math.pi * p) ** 1.25) * 0.65
-            f0 = 94.0 - 16.0 * p
-            phase1 += 2.0 * math.pi * f0 / sr
-            hum = 0.55 * math.sin(phase1) + 0.18 * math.sin(phase1 * 2.0)
-            sample = (hum * 0.16 + breath_noise[i] * 0.42) * env
-        else:
-            sample = 0.0
-        body.append(sample)
-
-    # Gentle output smoothing + normalize to ~0.72 full scale
-    smoothed: list[float] = []
-    prev = 0.0
-    for x in body:
-        prev += 0.35 * (x - prev)
-        smoothed.append(prev)
-    peak = max((abs(x) for x in smoothed), default=1.0) or 1.0
-    gain = 0.72 / peak
-    pcm_body = [max(-32767, min(32767, int(x * gain * 32767.0))) for x in smoothed]
-    n_trail = max(0, n_total - n_lead - len(pcm_body))
+    n_trail = int(sr * trail_silence_s)
     samples = ([0] * n_lead) + pcm_body + ([0] * n_trail)
 
     out_path = Path(path)
