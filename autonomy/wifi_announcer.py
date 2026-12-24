@@ -47,7 +47,7 @@ def get_active_wifi_ssid() -> str:
 
 
 class WiFiAnnouncer:
-    """Polls active Wi-Fi SSID and announces 'WiFi connected' or 'Hotspot connected' on connect."""
+    """Polls active Wi-Fi SSID and announces 'Wi-Fi connected!' or 'Hotspot connected!' on connect."""
 
     def __init__(
         self,
@@ -71,7 +71,7 @@ class WiFiAnnouncer:
             return None
         self._last_ssid = ssid
         kind = classify_network(ssid)
-        phrase = "Hotspot connected!" if kind == "hotspot" else "WiFi connected!"
+        phrase = "Hotspot connected!" if kind == "hotspot" else "Wi-Fi connected!"
         print(f"[openpawpi-wifi] Connected to '{ssid}' ({kind}) -> speaking: {phrase}", flush=True)
         try:
             self._speak(phrase)
