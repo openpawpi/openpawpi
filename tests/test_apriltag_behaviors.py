@@ -16,6 +16,7 @@ from autonomy.apriltag_behaviors import (
     RoomTagController,
     RoomTagId,
 )
+from autonomy.apriltag_watcher import AprilTagWatcher, MCPBackendAdapter
 from mcp_server.backends.mock_backend import MockRobotBackend
 from vision.apriltag_detector import AprilTagDetector, TagDetection
 
@@ -338,6 +339,144 @@ class TestRoomTagController(unittest.TestCase):
         self.assertTrue(res["handled"])
         self.assertEqual(res["tag_id"], 1)
         self.assertEqual(res["tag_name"], "Desk")
+
+
+class TestAprilTagWatcher(unittest.TestCase):
+    def _make_tag(self, tag_id: int) -> TagDetection:
+        return TagDetection(
+            tag_id=tag_id,
+            center_x=320.0,
+            center_y=240.0,
+            norm_x=0.0,
+            width_px=100.0,
+            height_px=100.0,
+            corners=((270.0, 190.0), (370.0, 190.0), (370.0, 290.0), (270.0, 290.0)),
+        )
+
+    def test_watcher_pauses_when_camera_lease_unavailable(self):
+        fetched = []
+        rb = _RecordingBackend()
+        ctrl = RoomTagController(rb, sleep_fn=lambda _: None)
+        detector = types.SimpleNamespace(detect=lambda _f: [self._make_tag(0)], api_mode="mock")
+        watcher = AprilTagWatcher(
+            ctrl,
+            detector,
+            fetch_frame_fn=lambda: fetched.append(1) or b"\xff\xd8" + b"0" * 300,
+            can_poll_fn=lambda: False,
+            log_fn=lambda _m: None,
+        )
+        self.assertIsNone(watcher.step_once())
+        self.assertEqual(fetched, [])
+        self.assertEqual(watcher.frames_scanned, 0)
+
+    def test_watcher_handles_http_errors_with_throttled_logs(self):
+        now = [10.0]
+        logs: list[str] = []
+        rb = _RecordingBackend()
+        ctrl = RoomTagController(rb, clock_fn=lambda: now[0], sleep_fn=lambda _: None)
+        detector = types.SimpleNamespace(detect=lambda _f: [], api_mode="mock")
+
+        def fail_fetch():
+            raise OSError("connection refused")
+
+        watcher = AprilTagWatcher(
+            ctrl,
+            detector,
+            fetch_frame_fn=fail_fetch,
+            log_fn=logs.append,
+            clock_fn=lambda: now[0],
+            error_log_interval_s=30.0,
+        )
+        self.assertIsNone(watcher.step_once())
+        now[0] += 5.0
+        self.assertIsNone(watcher.step_once())
+        self.assertEqual(len(logs), 1)
+        self.assertIn("[AprilTag]", logs[0])
+
+        # After throttle interval -> logs again
+        now[0] += 30.0
+        self.assertIsNone(watcher.step_once())
+        self.assertEqual(len(logs), 2)
+
+    def test_watcher_dispatches_tag_logs_and_toggles_busy(self):
+        now = [100.0]
+        logs: list[str] = []
+        busy_events: list[bool] = []
+        rb = _RecordingBackend()
+        sm = _FakeSkillManager({"tail_wag_show"})
+        ctrl = RoomTagController(rb, skill_manager=sm, cooldown_sec=8.0, clock_fn=lambda: now[0], sleep_fn=lambda _: None)
+        detector = types.SimpleNamespace(detect=lambda _f: [self._make_tag(3)], api_mode="mock")
+        watcher = AprilTagWatcher(
+            ctrl,
+            detector,
+            fetch_frame_fn=lambda: b"\xff\xd8" + b"x" * 512,
+            on_busy_fn=busy_events.append,
+            log_fn=logs.append,
+            clock_fn=lambda: now[0],
+        )
+
+        first = watcher.step_once()
+        self.assertTrue(first["handled"])
+        self.assertEqual(first["tag_id"], 3)
+        self.assertEqual(busy_events, [True, False])
+        self.assertEqual(watcher.frames_scanned, 1)
+        self.assertEqual(watcher.tags_handled, 1)
+        self.assertTrue(any("first frame grabbed" in line for line in logs))
+        self.assertTrue(any("detected tag ID 3 (Door)" in line for line in logs))
+
+        # Second scan within cooldown -> does NOT toggle busy again
+        second = watcher.step_once()
+        self.assertTrue(second["skipped"])
+        self.assertEqual(second["reason"], "cooldown")
+        self.assertEqual(busy_events, [True, False])
+
+    def test_watcher_background_thread_start_and_stop(self):
+        rb = _RecordingBackend()
+        ctrl = RoomTagController(rb, sleep_fn=lambda _: None)
+        detector = types.SimpleNamespace(detect=lambda _f: [], api_mode="mock")
+        logs: list[str] = []
+        watcher = AprilTagWatcher(
+            ctrl,
+            detector,
+            poll_hz=50.0,
+            fetch_frame_fn=lambda: b"\xff\xd8" + b"y" * 256,
+            log_fn=logs.append,
+        )
+        watcher.start()
+        try:
+            self.assertTrue(watcher.is_running)
+            # Wait briefly for at least one frame to be scanned
+            import time as _t
+            deadline = _t.monotonic() + 1.0
+            while watcher.frames_scanned < 1 and _t.monotonic() < deadline:
+                _t.sleep(0.01)
+            self.assertGreaterEqual(watcher.frames_scanned, 1)
+        finally:
+            watcher.stop(timeout=1.0)
+        self.assertFalse(watcher.is_running)
+        self.assertTrue(any("watcher started" in line for line in logs))
+
+    def test_mcp_backend_adapter_delegates_motion_and_skills(self):
+        calls: list[tuple[str, dict]] = []
+
+        class _FakeMCP:
+            def tools(self):
+                return [{"type": "function", "function": {"name": "tail_wag_show"}}]
+
+            def call(self, name, arguments):
+                calls.append((name, dict(arguments)))
+                return {"ok": True, "name": name}
+
+        adapter = MCPBackendAdapter(_FakeMCP())
+        self.assertTrue(adapter.has_tool("tail_wag_show"))
+        self.assertFalse(adapter.has_tool("nonexistent"))
+        ctrl = RoomTagController(adapter, skill_manager=adapter, sleep_fn=lambda _: None)
+        ctrl.handle_detection(0)
+        ctrl.handle_detection(3)
+        self.assertEqual(calls[0], ("puppy_move", {"direction": "stop", "duration": 0.0, "speed": 0.0}))
+        self.assertEqual(calls[1], ("puppy_run_action", {"action_name": "lie_down", "wait": True}))
+        self.assertEqual(calls[2], ("puppy_move", {"direction": "stop", "duration": 0.0, "speed": 0.0}))
+        self.assertEqual(calls[3], ("tail_wag_show", {"style": "normal"}))
 
 
 if __name__ == "__main__":
